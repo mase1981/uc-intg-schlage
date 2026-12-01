@@ -27,6 +27,7 @@ class SchlageDevice(PollingDevice):
         self._device_config = device_config
         self._client: SchlageClient | None = None
         self._connect_lock: asyncio.Lock = asyncio.Lock()
+        self._lifecycle_lock: asyncio.Lock = asyncio.Lock()
         self._state: str = STATE_UNAVAILABLE
         self._locks: dict[str, Any] = {}
         self._changed_by: dict[str, str] = {}
@@ -58,6 +59,10 @@ class SchlageDevice(PollingDevice):
 
     def last_changed_by(self, device_id: str) -> str:
         return self._changed_by.get(device_id, "")
+
+    async def connect(self) -> bool:
+        async with self._lifecycle_lock:
+            return await super().connect()
 
     async def establish_connection(self) -> SchlageClient | None:
         # Never raise when the cloud is unreachable: the framework does not retry
@@ -120,12 +125,13 @@ class SchlageDevice(PollingDevice):
                 self.events.emit(DeviceEvents.DISCONNECTED, self.identifier)
 
     async def disconnect(self) -> None:
-        async with self._connect_lock:
-            if self._client is not None:
-                self._client.close()
-                self._client = None
-        self._state = STATE_UNAVAILABLE
-        await super().disconnect()
+        async with self._lifecycle_lock:
+            async with self._connect_lock:
+                if self._client is not None:
+                    self._client.close()
+                    self._client = None
+            self._state = STATE_UNAVAILABLE
+            await super().disconnect()
 
     async def _after_command(self, lock: Any) -> None:
         try:
